@@ -67,32 +67,34 @@ jobs:
       - name: Download and normalise the clips
         run: bash scripts/prepare.sh
 
-      - name: Start a local RTMP receiver
-        run: |
-          set -euo pipefail
-          nohup ffmpeg -nostdin -hide_banner -loglevel warning -listen 1 \
-            -i rtmp://127.0.0.1:1935/live/testkey -c copy -f flv work/received.flv \
-            > work/sink.log 2>&1 &
-          for i in $(seq 1 30); do
-            if (exec 3<>/dev/tcp/127.0.0.1/1935) 2>/dev/null; then
-              echo "receiver listening on 127.0.0.1:1935"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "::error::the local RTMP receiver never opened port 1935"
-          cat work/sink.log
-          exit 1
-
       - name: Push the loop at the local receiver
         env:
           MINUTES: ${{ inputs.minutes }}
           RTMP_URL: rtmp://127.0.0.1:1935/live
           STREAM_KEY: testkey
         run: |
-          set -euo pipefail
+          set -uo pipefail
           mins="${MINUTES:-10}"
+          mkdir -p work
+          # The receiver and the push share one step so the listener is still
+          # alive while ffmpeg pushes. Do not probe the port with /dev/tcp:
+          # ffmpeg -listen 1 takes the first connection it gets, and a bare
+          # TCP probe would consume it and kill the sink.
+          ffmpeg -nostdin -hide_banner -loglevel info -listen 1 \
+            -i rtmp://127.0.0.1:1935/live/testkey -c copy -f flv work/received.flv \
+            > work/sink.log 2>&1 &
+          sink=$!
+          for i in $(seq 1 20); do
+            kill -0 "$sink" 2>/dev/null || { echo "::error::the RTMP receiver exited before the push"; cat work/sink.log; exit 1; }
+            sleep 1
+          done
+          echo "receiver up (pid $sink)"
           DURATION_SEC=$(( mins * 60 )) bash scripts/stream.sh
+          rc=$?
+          sleep 3
+          kill "$sink" 2>/dev/null || true
+          wait "$sink" 2>/dev/null || true
+          exit $rc
 
       - name: Check what arrived
         env:
