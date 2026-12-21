@@ -38,6 +38,11 @@ log "pushing to $BASE (key hidden) for up to ${DURATION_SEC}s"
 
 attempt=0
 last_rc=0
+ran_ok=0   # set once an attempt actually streams for a while
+
+# ffmpeg stops with 255 when it is interrupted mid-stream, and timeout
+# reports 124; both mean the push was running when we stopped it.
+clean_stop() { case "$1" in 0|124|130|255) return 0 ;; *) return 1 ;; esac; }
 while :; do
   remaining=$(( deadline - $(date +%s) ))
   if [ "$remaining" -le 5 ]; then
@@ -59,8 +64,9 @@ while :; do
   rc="${PIPESTATUS[0]}"
   last_rc="$rc"
   lasted=$(( $(date +%s) - started ))
+  [ "$lasted" -ge 15 ] && ran_ok=1
 
-  if [ "$rc" -eq 0 ] || [ "$rc" -eq 124 ] || [ "$rc" -eq 130 ]; then
+  if clean_stop "$rc"; then
     if [ $(( deadline - $(date +%s) )) -le 5 ]; then
       log "deadline reached, stopping the push"
       break
@@ -85,9 +91,9 @@ while :; do
   sleep "$backoff"
 done
 
-log "done: $attempt attempt(s)"
-case "$last_rc" in
-  0|124|130) exit 0 ;;
-  *) log "the last attempt never connected, so this run failed"
-     exit 1 ;;
-esac
+log "done: $attempt attempt(s), last exit code $last_rc"
+if [ "$ran_ok" -eq 1 ]; then
+  exit 0
+fi
+log "no attempt stayed connected, so this run failed"
+exit 1

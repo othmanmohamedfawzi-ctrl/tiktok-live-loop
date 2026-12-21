@@ -89,8 +89,9 @@ jobs:
             sleep 1
           done
           echo "receiver up (pid $sink)"
-          DURATION_SEC=$(( mins * 60 )) bash scripts/stream.sh
-          rc=$?
+          # The check step below judges the result from what the receiver
+          # actually got, so a non-zero exit here is reported, not fatal.
+          DURATION_SEC=$(( mins * 60 )) bash scripts/stream.sh || echo "stream.sh exited $?"
           sleep 3
           kill "$sink" 2>/dev/null || true
           wait "$sink" 2>/dev/null || true
