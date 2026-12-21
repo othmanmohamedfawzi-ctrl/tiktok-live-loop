@@ -30,6 +30,17 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Install ffmpeg if the runner does not have it
+        run: |
+          if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
+            echo "ffmpeg already on the runner: $(ffmpeg -version | head -1)"
+          else
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+            ffmpeg -version | head -1
+          fi
+
+
       - name: Restore the prepared loop file
         uses: actions/cache@v4
         with:
@@ -52,16 +63,6 @@ jobs:
             -f lavfi -i "sine=frequency=440:sample_rate=44100" \
             -t 60 -c:v libx264 -preset ultrafast -pix_fmt yuv420p \
             -c:a aac -ac 2 -shortest work/src/000.mp4
-
-      - name: Install ffmpeg if the runner does not have it
-        run: |
-          if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
-            echo "ffmpeg already on the runner: $(ffmpeg -version | head -1)"
-          else
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq ffmpeg
-            ffmpeg -version | head -1
-          fi
 
       - name: Download and normalise the clips
         run: bash scripts/prepare.sh
