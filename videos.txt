@@ -1,0 +1,6 @@
+# One video URL per line. Blank lines and lines starting with # are ignored.
+# Direct download links only (they must return the video file, not a web page).
+# Public Cloudflare R2, S3, Bunny, or any plain https link to an .mp4 works.
+# Example:
+# https://pub-xxxxxxxx.r2.dev/nature/forest-01.mp4
+# https://pub-xxxxxxxx.r2.dev/nature/waterfall-02.mp4

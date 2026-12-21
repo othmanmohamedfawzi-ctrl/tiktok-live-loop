@@ -1,0 +1,100 @@
+name: test-push
+
+# Manual, ten-minute proof of the pipeline with no TikTok involved:
+# the same script pushes to a throwaway RTMP receiver inside the runner,
+# and the workflow checks that ffmpeg paced the stream in real time.
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: 'Length of the test push in minutes'
+        default: '10'
+
+concurrency:
+  group: tiktok-test
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TARGET_W: '1080'
+  TARGET_H: '1920'
+  TARGET_FPS: '30'
+  TARGET_VBITRATE: '2500k'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore the prepared loop file
+        uses: actions/cache@v4
+        with:
+          path: work
+          key: test-loop-${{ hashFiles('videos.txt') }}
+          restore-keys: |
+            loop-
+
+      - name: Make a test clip if videos.txt is empty
+        run: |
+          set -euo pipefail
+          if grep -qvE '^[[:space:]]*(#|$)' videos.txt; then
+            echo "videos.txt has clips; the test will use them."
+            exit 0
+          fi
+          echo "videos.txt is empty, generating a 60s test clip."
+          mkdir -p work/src
+          ffmpeg -nostdin -hide_banner -loglevel warning -y \
+            -f lavfi -i "testsrc2=size=1080x1920:rate=30" \
+            -f lavfi -i "sine=frequency=440:sample_rate=44100" \
+            -t 60 -c:v libx264 -preset ultrafast -pix_fmt yuv420p \
+            -c:a aac -ac 2 -shortest work/src/000.mp4
+
+      - name: Download and normalise the clips
+        run: bash scripts/prepare.sh
+
+      - name: Start a local RTMP receiver
+        run: |
+          set -euo pipefail
+          nohup ffmpeg -nostdin -hide_banner -loglevel warning -listen 1 \
+            -i rtmp://127.0.0.1:1935/live/testkey -c copy -f flv work/received.flv \
+            > work/sink.log 2>&1 &
+          for i in $(seq 1 30); do
+            if (exec 3<>/dev/tcp/127.0.0.1/1935) 2>/dev/null; then
+              echo "receiver listening on 127.0.0.1:1935"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::the local RTMP receiver never opened port 1935"
+          cat work/sink.log
+          exit 1
+
+      - name: Push the loop at the local receiver
+        env:
+          MINUTES: ${{ inputs.minutes }}
+          RTMP_URL: rtmp://127.0.0.1:1935/live
+          STREAM_KEY: testkey
+        run: |
+          set -euo pipefail
+          mins="${MINUTES:-10}"
+          DURATION_SEC=$(( mins * 60 )) bash scripts/stream.sh
+
+      - name: Check what arrived
+        env:
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          set -euo pipefail
+          mins="${MINUTES:-10}"
+          expected=$(( mins * 60 ))
+          sleep 3
+          got=$(ffprobe -v error -show_entries format=duration -of csv=p=0 work/received.flv || echo 0)
+          bytes=$(stat -c %s work/received.flv 2>/dev/null || echo 0)
+          echo "pushed for about ${expected}s, receiver got ${got}s / ${bytes} bytes"
+          awk -v g="$got" -v e="$expected" 'BEGIN{
+            if (g+0 >= e*0.85 && g+0 <= e*1.15) { print "PACING OK: the stream ran in real time" }
+            else { print "PACING WRONG: received duration is not close to the push time"; exit 1 }
+          }'
