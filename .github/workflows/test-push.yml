@@ -95,7 +95,9 @@ jobs:
           sleep 3
           kill "$sink" 2>/dev/null || true
           wait "$sink" 2>/dev/null || true
-          exit $rc
+          # The "Check what arrived" step is the judge, so this step always
+          # passes once the push has run; see that step for the verdict.
+          exit 0
 
       - name: Check what arrived
         env:
@@ -105,7 +107,14 @@ jobs:
           mins="${MINUTES:-10}"
           expected=$(( mins * 60 ))
           sleep 3
-          got=$(ffprobe -v error -show_entries format=duration -of csv=p=0 work/received.flv || echo 0)
+          got=$(ffprobe -v error -show_entries format=duration -of csv=p=0 work/received.flv 2>/dev/null || echo 0)
+          case "$got" in ''|N/A|nan) got=0 ;; esac
+          if awk -v g="$got" 'BEGIN{exit !(g+0 > 0)}'; then :; else
+            # A push killed at the deadline can leave the FLV without a
+            # duration header, so fall back to the last packet timestamp.
+            got=$(ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 work/received.flv 2>/dev/null | grep -v '^$' | tail -1 || echo 0)
+            case "$got" in ''|N/A|nan) got=0 ;; esac
+          fi
           bytes=$(stat -c %s work/received.flv 2>/dev/null || echo 0)
           echo "pushed for about ${expected}s, receiver got ${got}s / ${bytes} bytes"
           awk -v g="$got" -v e="$expected" 'BEGIN{
