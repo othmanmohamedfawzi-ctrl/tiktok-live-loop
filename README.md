@@ -150,3 +150,12 @@ masked in the logs. With `FILMS_REPO` set, `videos.txt` is ignored.
 stream can never begin without someone starting it. The `chain` input also
 defaults to `0`, so a run ends when its hours are up instead of queueing
 another.
+
+## The machine kit
+
+`machine/` holds everything for a persistent host that runs the stream 24/7
+instead of a six-hour job: `bootstrap.sh` (one-shot setup for a fresh Ubuntu
+box), `library.sh` (pull the films, prepare the play list), `live-loop-stream.sh`
+(push it forever), `live-loop.service` and a README with the numbers.
+
+    curl -fsSL https://raw.githubusercontent.com/othmanmohamedfawzi-ctrl/tiktok-live-loop/main/machine/bootstrap.sh | sudo bash

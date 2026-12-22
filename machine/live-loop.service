@@ -1,0 +1,22 @@
+[Unit]
+Description=24/7 RTMP live loop (nature films)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=liveloop
+Group=liveloop
+EnvironmentFile=/etc/live-loop/env
+ExecStart=/usr/local/bin/live-loop-stream
+Restart=always
+RestartSec=10
+Nice=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadOnlyPaths=/srv/films
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
