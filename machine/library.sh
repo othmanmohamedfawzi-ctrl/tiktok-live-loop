@@ -28,6 +28,7 @@ LIBRARY_GB="${LIBRARY_GB:-23.65}"          # measured size of the library
 PEAK_GB="${PEAK_GB:-27.65}"                # library + 4 GB margin
 RIG_REPO="${RIG_REPO:-othmanmohamedfawzi-ctrl/tiktok-live-loop}"
 API_BASE="${API_BASE:-https://api.github.com}"
+MAX_PARALLEL="${MAX_PARALLEL:-6}"           # concurrent downloads
 PLAY_ORDER_REF="${PLAY_ORDER_REF:-main}"
 W="${TARGET_W:-1920}" H="${TARGET_H:-1080}" FPS="${TARGET_FPS:-30}"
 VB="${TARGET_VBITRATE:-2500k}"
@@ -119,6 +120,36 @@ download() {
   done
   rm -f "$out.part"
   return 1
+}
+
+# ------------------------------------------------------- parallel download --
+# The build is latency-bound, not bandwidth-bound: each part is a redirect plus
+# a blob fetch, so a handful of concurrent curls cuts the wall clock without
+# changing the order. Part N of the play order is still NNNNN.mp4, and a part
+# already on disk is skipped, so a restart resumes where it stopped.
+download_missing() {
+  local i=0 url src started missing=0
+  : > "$DEST/failed.txt"
+  started=$(date +%s)
+  while IFS= read -r url; do
+    i=$((i+1))
+    [[ "$url" == http* ]] || continue
+    src="$(part_path "$i")"
+    [ -s "$src" ] && continue
+    while [ "$(jobs -rp | wc -l)" -ge "$MAX_PARALLEL" ]; do sleep 0.2; done
+    ( download "$url" "$src" || printf '%s\t%s\n' "$i" "$url" >> "$DEST/failed.txt" ) &
+    if [ $((i % 100)) -eq 0 ]; then
+      log "  queued up to part $i/$total_parts"
+    fi
+  done < "$parts_file"
+  wait
+  if [ -s "$DEST/failed.txt" ]; then
+    missing=$(wc -l < "$DEST/failed.txt")
+    log "ABORT: $missing part(s) would not download:"
+    head -3 "$DEST/failed.txt" | while IFS=$'\t' read -r n u; do log "  part $n: $u"; done
+    exit 1
+  fi
+  log "download stage done in $(( $(date +%s) - started ))s with $MAX_PARALLEL workers"
 }
 
 # ------------------------------------------------------------- play order --
@@ -230,6 +261,11 @@ if ! awk -v f="$free_gb" -v n="$need_gb" 'BEGIN{exit !(f+0 >= n+0)}'; then
   log "REFUSING: not enough free space for this build. Free space or move DEST, then run again."
   exit 1
 fi
+
+# Everything must be on disk before extraction starts, and the extraction stage
+# stays sequential: two vCPUs are not the place to add load.
+log "downloading the parts that are not on disk yet"
+download_missing
 
 # -------------------------------------------------------------- normalise --
 # The loop is assembled as elementary streams, which is the only -c copy

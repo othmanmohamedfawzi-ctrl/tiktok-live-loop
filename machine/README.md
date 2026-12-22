@@ -30,8 +30,12 @@ per-run authentication.
   about 24.7 GB. The preflight states 27.65 GB (23.65 + 4 GB margin). Without
   pruning the source and the streams coexist and it would be two copies, which
   is why the build refuses without pruning.
-- Build time: the 23.65 GB download dominates. At 8.7 MB/s that is 46 minutes of
-  transfer, plus about 0.3-0.6 s per asset for 1168 assets, so 50-60 minutes. Extraction is one
+- Build time: the download dominates, and it was latency-bound rather than
+  bandwidth-bound - about 6 s per part sequentially is nearly two hours. Parts
+  are now fetched with a pool of 6 concurrent curls (`MAX_PARALLEL`, default 6)
+  while keeping the order and the NNNNN.mp4 naming, so the stage lands wherever
+  is higher: 1168 x 6 s / 6 (about 20 minutes) or the line rate (23.65 GB at
+  8.7 MB/s is 46 minutes). Extraction and mux stay sequential. Extraction is one
   read plus one write of the library plus 2316 short ffmpeg runs, about 10-15
   minutes; the single mux is another read and write, 3-5 minutes. Expect 25-40
   minutes on a 2 vCPU box with NVMe.
