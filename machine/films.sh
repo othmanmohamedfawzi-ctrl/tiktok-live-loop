@@ -25,7 +25,7 @@ PLAN_ONLY="${PLAN_ONLY:-0}"                # 1 = report what would be built
 PARSE_ONLY="${PARSE_ONLY:-0}"              # 1 = parse the play order, build nothing
 EXPECTED_FILMS="${EXPECTED_FILMS:-77}"
 EXPECTED_PARTS="${EXPECTED_PARTS:-1168}"
-LIBRARY_SEC="${LIBRARY_SEC:-43291}"        # 12:01:31, the measured library length
+LIBRARY_SEC="${LIBRARY_SEC:-0}"            # optional reference length; 0 = skip
 MIN_RUNTIME_SEC="${MIN_RUNTIME_SEC:-0}"    # optional floor for the whole library
 RESERVE_GB="${RESERVE_GB:-1.5}"            # never fill the disk below this
 KEEP_PARTS="${KEEP_PARTS:-0}"              # 1 = keep the parts and elementary streams
@@ -226,7 +226,7 @@ while IFS=$'\t' read -r stem slug dsec np ufile; do
   got=$(find "$pdir" -maxdepth 1 -type f -name '*.mp4' | wc -l)
   [ "$got" -eq "$np" ] || { log "ABORT: film $stem has $got of $np part(s) on disk"; exit 1; }
 
-  fdur=0
+  fdur=0; pvsum=0
   for pf in "$pdir"/*.mp4; do
     b=$(basename "$pf" .mp4)
     vout="$edir/$b.h264"; aout="$edir/$b.aac"
@@ -234,6 +234,12 @@ while IFS=$'\t' read -r stem slug dsec np ufile; do
     [ -n "$vp" ] || { log "ABORT: film $stem part $b is not readable video"; exit 1; }
     pdur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$pf" 2>/dev/null || echo 0)
     fdur=$(awk -v a="$fdur" -v b="$pdur" 'BEGIN{printf "%.3f", a+b}')
+    # The video length of the part, which is what the film's video must match.
+    # A part's container length is its audio length, about one AAC frame longer
+    # than its video, so the two are never compared against each other.
+    pvdur=$(ffprobe -v error -select_streams v:0 -show_entries stream=duration -of csv=p=0 "$pf" 2>/dev/null || echo "")
+    [ -n "$pvdur" ] || pvdur="$pdur"
+    pvsum=$(awk -v a="$pvsum" -v b="$pvdur" 'BEGIN{printf "%.3f", a+b}')
     work="$pf"; tmpmp4=""
     if ! { [ "$vp" = "h264,$W,$H,yuv420p,$FPS/1" ] && [ -n "$ap" ]; }; then
       tmpmp4="$edir/$b.tmp.mp4"
@@ -313,7 +319,7 @@ while IFS=$'\t' read -r stem slug dsec np ufile; do
   esac
 
   bytes=$(stat -c %s "$out" 2>/dev/null || echo 0)
-  printf '%s\t%s\t%.3f\t%.3f\t%s\t%s\n' "$stem" "$slug" "$fv" "${fc:-0}" "$bytes" "$np" >> "$LEDGER"
+  printf '%s\t%s\t%.3f\t%.3f\t%s\t%s\t%.3f\n' "$stem" "$slug" "$fv" "${fc:-0}" "$bytes" "$np" "$pvsum" >> "$LEDGER"
   total_built=$(awk -v a="$total_built" -v b="$fv" 'BEGIN{printf "%.0f", a+b}')
   built_now=$((built_now+1))
   log "  film $stem done: ${fv}s, $(mb "$bytes") MB"
@@ -334,6 +340,35 @@ if [ "$have" -ne "$nfilm" ]; then
   exit 1
 fi
 
+# The films carry the parts' video, so they are compared against the parts'
+# video. A part's container length is its audio length, about one AAC frame
+# longer, and those frames add up: 1168 of them are 26 s, which is not content
+# missing but the padding the single-file build carries in its audio track.
+pvtotal=$(awk -F'\t' '$7!=""{s+=$7} END{printf "%.0f", s+0}' "$LEDGER")
+vtotal=$(awk -F'\t' '{s+=$3} END{printf "%.0f", s+0}' "$LEDGER")
+short=$(awk -v b="$vtotal" -v e="$pvtotal" 'BEGIN{printf "%.0f", e-b}')
+log "check: films hold ${vtotal}s of video, their parts hold ${pvtotal}s of video (${short}s difference)"
+if awk -v s="$short" 'BEGIN{exit !(s+0 > 3)}'; then
+  log "ABORT: the films hold ${vtotal}s of video but the parts hold ${pvtotal}s (${short}s missing)."
+  log "A part was dropped. Nothing was started; check films.tsv against the play order."
+  exit 1
+fi
+if [ "$LIBRARY_SEC" != "0" ]; then
+  short2=$(awk -v b="$vtotal" -v e="$LIBRARY_SEC" 'BEGIN{printf "%.0f", e-b}')
+  if awk -v s="$short2" 'BEGIN{exit !(s+0 > 3)}'; then
+    log "ABORT: the films hold ${vtotal}s of video, ${short2}s under the ${LIBRARY_SEC}s reference."
+    exit 1
+  fi
+fi
+if [ "$MIN_RUNTIME_SEC" != "0" ]; then
+  awk -v b="$total_built" -v m="$MIN_RUNTIME_SEC" 'BEGIN{exit !(b+0 >= m)}' || {
+    log "ABORT: the films hold ${total_built}s, under the ${MIN_RUNTIME_SEC}s floor. Not starting."
+    exit 1
+  }
+  log "check: ${total_built}s clears the ${MIN_RUNTIME_SEC}s floor"
+fi
+# Every check passed, so the playlist is written last: an aborted run never
+# leaves a playlist behind for the streamer to pick up.
 : > "$PLAYLIST.tmp"
 while IFS=$'\t' read -r stem slug dsec np ufile; do
   f="$FILMS/$stem-$slug.mp4"
@@ -342,19 +377,4 @@ while IFS=$'\t' read -r stem slug dsec np ufile; do
 done < "$IDX"
 mv "$PLAYLIST.tmp" "$PLAYLIST"
 log "wrote $PLAYLIST with $nfilm film(s)"
-
-short=$(awk -v b="$total_built" -v e="$LIBRARY_SEC" 'BEGIN{printf "%.0f", e-b}')
-if awk -v s="$short" 'BEGIN{exit !(s+0 > 5)}'; then
-  log "ABORT: the films hold ${total_built}s but the library should hold ${LIBRARY_SEC}s (${short}s missing)."
-  log "A film is short. Nothing was started; check films.tsv against the play order."
-  exit 1
-fi
-log "check: the films hold ${total_built}s against the library's ${LIBRARY_SEC}s"
-if [ "$MIN_RUNTIME_SEC" != "0" ]; then
-  awk -v b="$total_built" -v m="$MIN_RUNTIME_SEC" 'BEGIN{exit !(b+0 >= m)}' || {
-    log "ABORT: the films hold ${total_built}s, under the ${MIN_RUNTIME_SEC}s floor. Not starting."
-    exit 1
-  }
-  log "check: ${total_built}s clears the ${MIN_RUNTIME_SEC}s floor"
-fi
 log "the streamer reads $PLAYLIST"

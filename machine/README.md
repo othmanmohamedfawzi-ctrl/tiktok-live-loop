@@ -47,9 +47,20 @@ a playlist of films is gapless. It writes:
 It refuses rather than shipping a short library: film count against
 `EXPECTED_FILMS` (77), part count against `EXPECTED_PARTS` (1168), every part
 resolved to an asset id before a byte is downloaded, each film against the
-length the play order declares, the first video frame of each film must be a
-keyframe (a shuffled order would otherwise start on a damaged frame), and the
-total against `LIBRARY_SEC` (43291).
+length the play order declares, and the first video frame of each film must be
+a keyframe (a shuffled order would otherwise start on a damaged frame).
+
+The total is checked video against video: the films' video length against the
+parts' video length, which is what a dropped part would show up in. It is never
+checked against the parts' container length, because a part's container length
+is its audio length - about one AAC frame (23 ms) longer than its video - and
+1168 of those frames are 26 s. The single-file `loop.mp4` carries all of them in
+its audio track, which is why the built loop reads 43317.662 s against the
+parts' 43291.5 s: the picture is complete, the audio is one frame per part
+ahead. Per film, the trim drops them at every film boundary, so the drift is
+bounded by one film instead of one pass. `LIBRARY_SEC` (default 0, off) adds an
+optional reference length on top; `MIN_RUNTIME_SEC=43200` is the twelve-hour
+floor.
 
 Shuffle (rewrites `playlist.txt` only, starts nothing):
 
