@@ -24,6 +24,7 @@ PRUNE_CONVERTED="${PRUNE_CONVERTED:-0}"    # 1 = delete each source part once co
 # is missing from the clone or the play order and the loop would come out
 # shorter than the twelve-hour floor, so it stops instead.
 EXPECTED_PARTS="${EXPECTED_PARTS:-1168}"
+MIN_RUNTIME_SEC="${MIN_RUNTIME_SEC:-0}"    # optional floor, e.g. 43200 for twelve hours
 LIBRARY_GB="${LIBRARY_GB:-23.65}"          # measured size of the library
 PEAK_GB="${PEAK_GB:-27.65}"                # library + 4 GB margin
 RIG_REPO="${RIG_REPO:-othmanmohamedfawzi-ctrl/tiktok-live-loop}"
@@ -34,6 +35,8 @@ W="${TARGET_W:-1920}" H="${TARGET_H:-1080}" FPS="${TARGET_FPS:-30}"
 VB="${TARGET_VBITRATE:-2500k}"
 
 SRC="$DEST/source"
+ES="$DEST/es"
+DURLEDGER="$DEST/durations.tsv"
 NORM="$DEST/norm"
 LIST="$DEST/loop.txt"
 
@@ -41,7 +44,7 @@ log() { printf '[library %s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 vprof() { ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,pix_fmt,r_frame_rate -of csv=p=0 "$1" 2>/dev/null; }
 aprof() { ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,sample_rate,channels -of csv=p=0 "$1" 2>/dev/null; }
 
-mkdir -p "$DEST" "$NORM"
+mkdir -p "$DEST" "$NORM" "$ES"
 
 # ------------------------------------------------------------------ fetch --
 if [ -z "$TOKEN" ] && [ -s "$TOKEN_FILE" ]; then
@@ -128,13 +131,22 @@ download() {
 # changing the order. Part N of the play order is still NNNNN.mp4, and a part
 # already on disk is skipped, so a restart resumes where it stopped.
 download_missing() {
-  local i=0 url src started missing=0
+  local i=0 url src started missing=0 skipped=0 st
   : > "$DEST/failed.txt"
   started=$(date +%s)
   while IFS= read -r url; do
     i=$((i+1))
     [[ "$url" == http* ]] || continue
     src="$(part_path "$i")"
+    st=$(printf '%05d' "$i")
+    # Already extracted in an earlier run: nothing to fetch, and any source
+    # still lying around from that run is deleted so it cannot become a second
+    # copy of the library on a 40 GB disk.
+    if [ -s "$ES/$st.h264" ] && [ -s "$ES/$st.aac" ]; then
+      if [ -s "$src" ]; then rm -f "$src"; fi
+      skipped=$((skipped+1))
+      continue
+    fi
     [ -s "$src" ] && continue
     while [ "$(jobs -rp | wc -l)" -ge "$MAX_PARALLEL" ]; do sleep 0.2; done
     ( download "$url" "$src" || printf '%s\t%s\n' "$i" "$url" >> "$DEST/failed.txt" ) &
@@ -149,7 +161,7 @@ download_missing() {
     head -3 "$DEST/failed.txt" | while IFS=$'\t' read -r n u; do log "  part $n: $u"; done
     exit 1
   fi
-  log "download stage done in $(( $(date +%s) - started ))s with $MAX_PARALLEL workers"
+  log "download stage done in $(( $(date +%s) - started ))s with $MAX_PARALLEL workers ($skipped part(s) already extracted, skipped)"
 }
 
 # ------------------------------------------------------------- play order --
@@ -276,9 +288,6 @@ download_missing
 # The streams are fed to the muxer through pipes and deleted as they are read,
 # so the box never holds the source, the elementary streams and the finished
 # loop at the same time.
-ES="$DEST/es"
-mkdir -p "$ES"
-
 exact=0; audiofix=0; full=0; total_dur=0
 i=0
 while IFS= read -r rel; do
@@ -288,7 +297,13 @@ while IFS= read -r rel; do
   aout="$ES/$stem.aac"
   if [ -s "$vout" ] && [ -s "$aout" ]; then
     # Already extracted in an earlier, interrupted run: do not download again.
-    d=$(ffprobe -v error -f h264 -show_entries format=duration -of csv=p=0 "$vout" 2>/dev/null || echo 0)
+    # Raw H.264 carries no container duration, so the length comes from the
+    # ledger written when it was extracted, or from its frame count.
+    d=$(awk -F'\t' -v s="$stem" '$1==s {print $2; exit}' "$DURLEDGER" 2>/dev/null || true)
+    if [ -z "$d" ]; then
+      fr=$(ffprobe -v error -f h264 -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "$vout" 2>/dev/null || echo 0)
+      d=$(awk -v f="${fr:-0}" -v r="$FPS" 'BEGIN{printf "%.3f", (r>0? f/r : 0)}')
+    fi
     total_dur=$(awk -v a="$total_dur" -v b="$d" 'BEGIN{printf "%.3f", a+b}')
     exact=$((exact+1))
     continue
@@ -355,6 +370,7 @@ while IFS= read -r rel; do
   fi
   [ -n "$tmpmp4" ] && rm -f "$tmpmp4"
   [ -s "$vout" ] || { log "ABORT: no video stream came out of part $i ($rel)"; exit 1; }
+  printf '%s\t%s\n' "$stem" "$dur" >> "$DURLEDGER"
   [ -s "$aout" ] || { log "ABORT: no audio stream came out of part $i ($rel)"; exit 1; }
 
   [ $((i % 25)) -eq 0 ] && log "extracted $i/$total_parts"
@@ -403,4 +419,11 @@ awk -v b="$dur" -v e="$total_dur" 'BEGIN{exit !(b+0 >= e-2)}' || {
   exit 1
 }
 log "check: loop matches the parts within $(awk -v b="$dur" -v e="$total_dur" 'BEGIN{printf "%.2f", e-b}')s"
+if [ "$MIN_RUNTIME_SEC" != "0" ]; then
+  awk -v b="$dur" -v m="$MIN_RUNTIME_SEC" 'BEGIN{exit !(b+0 >= m)}' || {
+    log "ABORT: the loop is ${dur}s, under the ${MIN_RUNTIME_SEC}s floor. Not starting."
+    exit 1
+  }
+  log "check: ${dur}s clears the ${MIN_RUNTIME_SEC}s floor"
+fi
 log "the streamer reads $LIST"

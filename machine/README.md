@@ -40,6 +40,14 @@ per-run authentication.
   minutes; the single mux is another read and write, 3-5 minutes. Expect 25-40
   minutes on a 2 vCPU box with NVMe.
 
+## Resume
+
+A part whose `.h264`/`.aac` pair already exists in `es/` is never downloaded
+again, and any source file left beside it is deleted, so a restart neither
+re-fetches nor doubles the library on disk. Lengths are kept in
+`durations.tsv`, so a resumed run still checks the finished loop against every
+part. `MIN_RUNTIME_SEC` adds an optional hard floor (43200 = twelve hours).
+
 ## The build refuses rather than shipping a short loop
 
 - A part count other than `EXPECTED_PARTS` (default 1168) aborts the build.
