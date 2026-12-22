@@ -27,6 +27,7 @@ EXPECTED_PARTS="${EXPECTED_PARTS:-1168}"
 LIBRARY_GB="${LIBRARY_GB:-23.65}"          # measured size of the library
 PEAK_GB="${PEAK_GB:-27.65}"                # library + 4 GB margin
 RIG_REPO="${RIG_REPO:-othmanmohamedfawzi-ctrl/tiktok-live-loop}"
+API_BASE="${API_BASE:-https://api.github.com}"
 PLAY_ORDER_REF="${PLAY_ORDER_REF:-main}"
 W="${TARGET_W:-1920}" H="${TARGET_H:-1080}" FPS="${TARGET_FPS:-30}"
 VB="${TARGET_VBITRATE:-2500k}"
@@ -50,17 +51,70 @@ if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::add-mask::$TOKEN"; fi
 
 mkdir -p "$SRC"
 
+# ------------------------------------------------------- release asset map --
+# The browser download URL (github.com/.../releases/download/...) 404s for this
+# token, so every part is fetched through the API asset endpoint instead:
+#   GET /repos/<repo>/releases/assets/<id>  with Accept: application/octet-stream
+# That needs the asset id, so the releases are listed once and mapped by
+# (tag, asset name).
+map_file="$DEST/assets.tsv"
+build_asset_map() {
+  : > "$map_file"
+  local page=1 body n
+  while :; do
+    body=$(curl -fsS --retry 3 --connect-timeout 20 \
+      -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+      "$API_BASE/repos/$REPO/releases?per_page=100&page=$page") \
+      || { log "ABORT: could not list releases from $REPO (page $page)"; exit 1; }
+    n=$(printf '%s' "$body" | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))' 2>/dev/null || echo 0)
+    printf '%s' "$body" | python3 -c '
+import json,sys
+for r in json.load(sys.stdin):
+    tag = r.get("tag_name","")
+    for a in r.get("assets",[]):
+        print("%s\t%s\t%s" % (tag, a.get("name",""), a.get("id","")))
+' >> "$map_file" 2>/dev/null || true
+    [ "$n" -lt 100 ] && break
+    page=$((page+1)); [ "$page" -gt 30 ] && break
+  done
+  log "asset map: $(wc -l < "$map_file") asset(s) from $page release page(s)"
+}
+
+# tag and asset name out of a release download URL
+url_tag()  { printf '%s' "$1" | sed -n 's|.*/releases/download/\([^/]*\)/.*|\1|p'; }
+url_name() { printf '%s' "$1" | sed -n 's|.*/releases/download/[^/]*/||p'; }
+asset_id() { awk -F'\t' -v t="$1" -v n="$2" '$1==t && $2==n {print $3; exit}' "$map_file"; }
+
 # One part, with retries. The token rides in a header, so it never appears in
 # a URL, in curl's process list, or in a log line.
 download() {
-  local url="$1" out="$2" try
+  local url="$1" out="$2" try name id api
+  name="$(basename "$url")"
+  if [[ "$url" == *"/releases/download/"* ]]; then
+    name="$(url_name "$url")"
+    id="$(asset_id "$(url_tag "$url")" "$name")"
+    [ -n "$id" ] || return 1
+    api="$API_BASE/repos/$REPO/releases/assets/$id"
+    for try in 1 2 3 4; do
+      if curl -fL --no-progress-meter --retry 2 --retry-delay 3 --connect-timeout 20 \
+          -H "Authorization: Bearer $TOKEN" -H "Accept: application/octet-stream" \
+          -o "$out.part" "$api"; then
+        mv "$out.part" "$out"
+        return 0
+      fi
+      log "  retry $try failed for $name"
+      sleep $(( try * 5 ))
+    done
+    rm -f "$out.part"
+    return 1
+  fi
   for try in 1 2 3 4; do
     if curl -fL --no-progress-meter --retry 2 --retry-delay 3 --connect-timeout 20 \
-        -H "Authorization: Bearer $TOKEN" -o "$out.part" "$url"; then
+        -o "$out.part" "$url"; then
       mv "$out.part" "$out"
       return 0
     fi
-    log "  retry $try failed for $(basename "$url")"
+    log "  retry $try failed for $name"
     sleep $(( try * 5 ))
   done
   rm -f "$out.part"
@@ -104,6 +158,24 @@ if [ "$EXPECTED_PARTS" != "0" ] && [ "$total_parts" != "$EXPECTED_PARTS" ]; then
   log "The loop would be shorter than twelve hours, so nothing is built. Fix the play"
   log "order, or set EXPECTED_PARTS=$total_parts deliberately if the library really changed."
   exit 1
+fi
+
+# Every part must resolve to an asset id before a single byte is downloaded,
+# so a bad play order fails in seconds rather than after an hour.
+if [ "${PARSE_ONLY:-0}" != "1" ]; then
+  build_asset_map
+  missing=0
+  while IFS= read -r u; do
+    [[ "$u" == *"/releases/download/"* ]] || continue
+    t="$(url_tag "$u")"; n="$(url_name "$u")"
+    if [ -z "$(asset_id "$t" "$n")" ]; then
+      log "ABORT: the play order names $t/$n but the repo has no such release asset"
+      missing=$((missing+1))
+      [ "$missing" -ge 3 ] && break
+    fi
+  done < "$parts_file"
+  [ "$missing" -eq 0 ] || { log "ABORT: $missing part(s) could not be resolved. Nothing downloaded."; exit 1; }
+  log "all $total_parts part(s) resolve to release assets"
 fi
 
 if [ "${PARSE_ONLY:-0}" = "1" ]; then
