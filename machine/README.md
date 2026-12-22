@@ -18,19 +18,28 @@ per-run authentication.
 
 ## The library, measured
 
-- 77 films in 1158 parts, 23.45 GB in the repo, 11:55:23 of seamless film once
-  assembled. One pass lasts just under twelve hours.
+- 77 films in 1168 parts, 23.65 GB in the repo, 12:01:31 of seamless film once
+  assembled. One pass clears the twelve-hour floor by 91 seconds, which is why
+  the build refuses to run on a different part count.
 - At 2.5 Mbps video + 128 kbps audio that pass is 1.18 GB per hour, so a pass
   is about 14 GB of stream, and the disk holds the 23.45 GB library, not the
   stream.
 - Build peak with `PRUNE_CONVERTED=1`: the library plus one part in flight,
-  about 24.5 GB. The preflight states 27.45 GB (23.45 + 4 GB margin). Without
+  about 24.7 GB. The preflight states 27.65 GB (23.65 + 4 GB margin). Without
   pruning the source and the streams coexist and it would be two copies, which
   is why the build refuses without pruning.
-- Build time: the 23.45 GB clone dominates at 8-20 minutes. Extraction is one
+- Build time: the 23.65 GB clone dominates at 8-20 minutes. Extraction is one
   read plus one write of the library plus 2316 short ffmpeg runs, about 10-15
   minutes; the single mux is another read and write, 3-5 minutes. Expect 25-40
   minutes on a 2 vCPU box with NVMe.
+
+## The build refuses rather than shipping a short loop
+
+- A part count other than `EXPECTED_PARTS` (default 1168) aborts the build.
+- A missing, empty or unreadable part aborts it, naming the part.
+- A part whose video or audio stream fails to extract aborts it, naming the part.
+- After the mux, the built duration is compared with the sum the parts contain;
+  a shortfall over two seconds aborts with the missing seconds printed.
 
 ## Install (pinned)
 

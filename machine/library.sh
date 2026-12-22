@@ -19,6 +19,10 @@ SRC_OVERRIDE="${FILMS_SRC_DIR:-}"          # for testing against a local copy
 PLAN_ONLY="${PLAN_ONLY:-0}"                # 1 = probe and report, change nothing
 COPY_IF_UNIFORM="${COPY_IF_UNIFORM:-1}"    # 1 = hardlink parts that already match
 PRUNE_CONVERTED="${PRUNE_CONVERTED:-0}"    # 1 = delete each source part once converted
+# The library is 1168 parts. If the build finds a different number, something
+# is missing from the clone or the play order and the loop would come out
+# shorter than the twelve-hour floor, so it stops instead.
+EXPECTED_PARTS="${EXPECTED_PARTS:-1168}"
 W="${TARGET_W:-1920}" H="${TARGET_H:-1080}" FPS="${TARGET_FPS:-30}"
 VB="${TARGET_VBITRATE:-2500k}"
 
@@ -75,7 +79,14 @@ else
 fi
 total_parts=$(wc -l < "$parts_file")
 [ "$total_parts" -gt 0 ] || { log "no video files found in $SRC"; exit 1; }
-log "$total_parts part(s) to prepare"
+log "$total_parts part(s) to prepare (expected $EXPECTED_PARTS; a missing or unreadable part aborts the build)"
+if [ "$EXPECTED_PARTS" != "0" ] && [ "$total_parts" != "$EXPECTED_PARTS" ]; then
+  log "ABORT: found $total_parts part(s) but the library should have $EXPECTED_PARTS."
+  log "Something is missing from the clone or the play order. The loop would be"
+  log "shorter than twelve hours, so nothing is built. Fix the source, or set"
+  log "EXPECTED_PARTS=$total_parts deliberately if the library really changed."
+  exit 1
+fi
 
 # ---------------------------------------------------------------- disk guard --
 src_gb=$(awk -v k="$(du -sk "$SRC" | cut -f1)" 'BEGIN{printf "%.2f", k/1024/1024}')
@@ -118,7 +129,12 @@ while IFS= read -r rel; do
   vout="$ES/$stem.h264"
   aout="$ES/$stem.aac"
 
-  vp="$(vprof "$src")"; ap="$(aprof "$src")"
+  # A part that is missing, empty or unreadable aborts the build by name. The
+  # loop must not quietly get shorter: 12:01:31 clears the twelve-hour floor by
+  # only 91 seconds, so one dropped part would put it back under.
+  [ -s "$src" ] || { log "ABORT: part $i/$total_parts is missing or empty: $rel"; exit 1; }
+  vp="$(vprof "$src" || true)"; ap="$(aprof "$src" || true)"
+  [ -n "$vp" ] || { log "ABORT: part $i/$total_parts is not readable video: $rel"; exit 1; }
   dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$src" 2>/dev/null || echo 0)
   total_dur=$(awk -v a="$total_dur" -v b="$dur" 'BEGIN{printf "%.3f", a+b}')
 
@@ -160,9 +176,11 @@ while IFS= read -r rel; do
     work="$tmpmp4"
   fi
 
-  ffmpeg -nostdin -hide_banner -loglevel error -y -i "$work" -map 0:v:0 -c copy -f h264 "$vout"
+  ffmpeg -nostdin -hide_banner -loglevel error -y -i "$work" -map 0:v:0 -c copy -f h264 "$vout" \
+    || { log "ABORT: extracting the video stream of part $i ($rel) failed"; exit 1; }
   if [ -n "$ap" ] && [ "$ap" = "aac,44100,2" ]; then
-    ffmpeg -nostdin -hide_banner -loglevel error -y -i "$work" -map 0:a:0 -c copy -f adts "$aout"
+    ffmpeg -nostdin -hide_banner -loglevel error -y -i "$work" -map 0:a:0 -c copy -f adts "$aout" \
+      || { log "ABORT: extracting the audio stream of part $i ($rel) failed"; exit 1; }
   elif [ -n "$ap" ]; then
     ffmpeg -nostdin -hide_banner -loglevel error -y -i "$work" -map 0:a:0 \
       -c:a aac -b:a 128k -ar 44100 -ac 2 -f adts "$aout"
@@ -172,6 +190,8 @@ while IFS= read -r rel; do
       -c:a aac -b:a 128k -ar 44100 -ac 2 -f adts "$aout"
   fi
   [ -n "$tmpmp4" ] && rm -f "$tmpmp4"
+  [ -s "$vout" ] || { log "ABORT: no video stream came out of part $i ($rel)"; exit 1; }
+  [ -s "$aout" ] || { log "ABORT: no audio stream came out of part $i ($rel)"; exit 1; }
 
   [ $((i % 25)) -eq 0 ] && log "extracted $i/$total_parts"
 
@@ -208,4 +228,15 @@ fi
 dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$DEST/loop.mp4" 2>/dev/null || echo "?")
 frames=$(ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames -of csv=p=0 "$DEST/loop.mp4" 2>/dev/null || echo "?")
 log "ready: $total_parts part(s) in one file, ${dur}s, ${frames} frames"
+
+# The loop is only correct if it carries everything the parts carried. Compare
+# the built duration with the sum measured from the parts and abort on a
+# shortfall instead of shipping a shorter loop.
+short=$(awk -v b="$dur" -v e="$total_dur" 'BEGIN{printf "%.3f", e-b}')
+awk -v b="$dur" -v e="$total_dur" 'BEGIN{exit !(b+0 >= e-2)}' || {
+  log "ABORT: the built loop is ${dur}s but the parts hold ${total_dur}s (${short}s missing)."
+  log "A part was dropped somewhere. Nothing was started; fix the part list and run again."
+  exit 1
+}
+log "check: loop matches the parts within $(awk -v b="$dur" -v e="$total_dur" 'BEGIN{printf "%.2f", e-b}')s"
 log "the streamer reads $LIST"
