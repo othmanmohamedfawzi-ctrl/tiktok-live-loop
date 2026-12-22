@@ -77,6 +77,20 @@ total_parts=$(wc -l < "$parts_file")
 [ "$total_parts" -gt 0 ] || { log "no video files found in $SRC"; exit 1; }
 log "$total_parts part(s) to prepare"
 
+# ---------------------------------------------------------------- disk guard --
+src_gb=$(awk -v k="$(du -sk "$SRC" | cut -f1)" 'BEGIN{printf "%.2f", k/1024/1024}')
+free_gb=$(df -Pk "$DEST" | awk 'NR==2{printf "%.2f", $4/1024/1024}')
+if [ "$PRUNE_CONVERTED" = "1" ]; then
+  need_gb=$(awk -v s="$src_gb" 'BEGIN{printf "%.2f", s+1}')   # source + one part in flight
+else
+  need_gb=$(awk -v s="$src_gb" 'BEGIN{printf "%.2f", 2*s+1}') # source + a full prepared copy
+fi
+log "disk: ${free_gb} GB free, ${src_gb} GB library, ${need_gb} GB needed (prune=$PRUNE_CONVERTED)"
+if ! awk -v f="$free_gb" -v n="$need_gb" 'BEGIN{exit !(f+0 >= n+0)}'; then
+  log "REFUSING: not enough free space for this build. Free space or move DEST, then run again."
+  exit 1
+fi
+
 # -------------------------------------------------------------- normalise --
 # Every part gets one of three treatments, cheapest first:
 #   1. it already matches the target profile exactly -> hardlink, no work

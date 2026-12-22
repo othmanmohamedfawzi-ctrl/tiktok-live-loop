@@ -16,7 +16,25 @@ per-run authentication.
    the same stream key after any drop and recycles the connection every
    eleven hours.
 
-## Install
+## The library, measured
+
+- 77 films in 1158 parts, 23.45 GB in the repo, 11:55:23 of seamless film once
+  assembled. One pass lasts just under twelve hours.
+- At 2.5 Mbps video + 128 kbps audio that pass is 1.18 GB per hour, so a pass
+  is about 14 GB of stream, and the disk holds the 23.45 GB library, not the
+  stream.
+
+## Install (pinned)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/othmanmohamedfawzi-ctrl/tiktok-live-loop/<COMMIT>/machine/bootstrap.sh | sudo SHA=<COMMIT> bash
+```
+
+`SHA=<COMMIT>` is not decoration: bootstrap fetches the other scripts at that
+same commit, so every byte comes from one frozen tree. The unit is enabled but
+not started - nothing streams until someone runs `systemctl start live-loop`.
+
+## Install (from a copy of this directory)
 
 ```bash
 sudo bash install.sh

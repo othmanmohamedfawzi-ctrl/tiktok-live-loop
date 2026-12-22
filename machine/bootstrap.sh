@@ -9,7 +9,10 @@
 # runs "systemctl start live-loop".
 set -euo pipefail
 
-RAW="https://raw.githubusercontent.com/othmanmohamedfawzi-ctrl/tiktok-live-loop/main/machine"
+# Pinned to a commit so the bytes cannot change between the URL you were given
+# and the moment you run it: pass SHA=<commit> on the command line.
+PIN="${SHA:-main}"
+RAW="https://raw.githubusercontent.com/othmanmohamedfawzi-ctrl/tiktok-live-loop/$PIN/machine"
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root: pipe into sudo bash"; exit 1; }
 
@@ -27,13 +30,14 @@ install -d -o liveloop -g liveloop /srv/films
 install -d -m 0750 /etc/live-loop
 
 say "scripts"
-for f in library.sh live-loop-stream.sh live-loop.service; do
+for f in library.sh live-loop-stream.sh live-loop.service preflight.sh; do
   curl -fsSL "$RAW/$f" -o "/tmp/$f"
 done
 install -m 0755 /tmp/library.sh /usr/local/bin/live-loop-library
 install -m 0755 /tmp/live-loop-stream.sh /usr/local/bin/live-loop-stream
 install -m 0644 /tmp/live-loop.service /etc/systemd/system/live-loop.service
-rm -f /tmp/library.sh /tmp/live-loop-stream.sh /tmp/live-loop.service
+install -m 0755 /tmp/preflight.sh /usr/local/bin/live-loop-preflight
+rm -f /tmp/library.sh /tmp/live-loop-stream.sh /tmp/live-loop.service /tmp/preflight.sh
 
 say "configuration"
 if [ ! -s /etc/live-loop/env ]; then
@@ -52,8 +56,15 @@ fi
 systemctl daemon-reload
 systemctl enable live-loop.service >/dev/null
 
-say "installed, nothing running yet"
+say "disk check"
+/usr/local/bin/live-loop-preflight || echo "NOTE: the disk check did not pass; do not run the build until it does."
+
+say "installed. the service is ENABLED but NOT STARTED - nothing can stream"
 cat <<'NEXT'
+The unit is enabled so it comes back after a reboot once it has been started
+once, and it is not started now: a half-built library can never go live on its
+own. The stream begins only when someone runs "systemctl start live-loop".
+
 Next, three steps:
 
 1. films token (paste it, then press Enter twice):
