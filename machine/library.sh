@@ -2,9 +2,10 @@
 # Pull the private films library onto this machine and prepare it for a
 # 24/7 stream. Run once, then again whenever the library changes.
 #
-# The library is cloned with a token that never appears in a URL or in ps
-# output, every part is normalised to one profile, and the play order is
-# written to loop.txt for the streamer to read.
+# The parts are release assets in the private repo. library.sh reads the play
+# order from the rig repo, downloads each part in that order with the token in
+# an HTTP header, and assembles one loop.mp4. Nothing is cloned: the private
+# repo tree holds no media.
 #
 #   FILMS_REPO=tagomize/nature-films FILMS_TOKEN_FILE=/etc/live-loop/films-token ./library.sh
 #
@@ -23,6 +24,10 @@ PRUNE_CONVERTED="${PRUNE_CONVERTED:-0}"    # 1 = delete each source part once co
 # is missing from the clone or the play order and the loop would come out
 # shorter than the twelve-hour floor, so it stops instead.
 EXPECTED_PARTS="${EXPECTED_PARTS:-1168}"
+LIBRARY_GB="${LIBRARY_GB:-23.65}"          # measured size of the library
+PEAK_GB="${PEAK_GB:-27.65}"                # library + 4 GB margin
+RIG_REPO="${RIG_REPO:-othmanmohamedfawzi-ctrl/tiktok-live-loop}"
+PLAY_ORDER_REF="${PLAY_ORDER_REF:-main}"
 W="${TARGET_W:-1920}" H="${TARGET_H:-1080}" FPS="${TARGET_FPS:-30}"
 VB="${TARGET_VBITRATE:-2500k}"
 
@@ -31,65 +36,105 @@ NORM="$DEST/norm"
 LIST="$DEST/loop.txt"
 
 log() { printf '[library %s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+vprof() { ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,pix_fmt,r_frame_rate -of csv=p=0 "$1" 2>/dev/null; }
+aprof() { ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,sample_rate,channels -of csv=p=0 "$1" 2>/dev/null; }
 
 mkdir -p "$DEST" "$NORM"
 
 # ------------------------------------------------------------------ fetch --
-if [ -n "$SRC_OVERRIDE" ]; then
-  SRC="$SRC_OVERRIDE"
-  log "using the local library at $SRC (test mode)"
-else
-  if [ -z "$TOKEN" ] && [ -s "$TOKEN_FILE" ]; then
-    TOKEN="$(tr -d '\r\n' < "$TOKEN_FILE")"
-  fi
-  [ -n "$TOKEN" ] || { log "no token: set FILMS_TOKEN or put it in $TOKEN_FILE"; exit 1; }
-  # The token goes in a header, not the URL, so it stays out of the git
-  # config, the reflog and anything that prints the command line.
-  auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
-  git_auth() { git -c "http.extraheader=AUTHORIZATION: basic $auth" "$@"; }
-  if [ -d "$SRC/.git" ]; then
-    log "updating the existing clone"
-    git_auth -C "$SRC" fetch --depth 1 origin "$REF"
-    git_auth -C "$SRC" reset --hard FETCH_HEAD
-  else
-    log "cloning $REPO@$REF (this is the big one, ~23 GB)"
-    git_auth clone --depth 1 --branch "$REF" "https://github.com/$REPO.git" "$SRC"
-  fi
-  unset auth
+if [ -z "$TOKEN" ] && [ -s "$TOKEN_FILE" ]; then
+  TOKEN="$(tr -d '\r\n' < "$TOKEN_FILE")"
 fi
+[ -n "$TOKEN" ] || { log "no token: set FILMS_TOKEN or put it in $TOKEN_FILE"; exit 1; }
+if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::add-mask::$TOKEN"; fi
+
+mkdir -p "$SRC"
+
+# One part, with retries. The token rides in a header, so it never appears in
+# a URL, in curl's process list, or in a log line.
+download() {
+  local url="$1" out="$2" try
+  for try in 1 2 3 4; do
+    if curl -fL --no-progress-meter --retry 2 --retry-delay 3 --connect-timeout 20 \
+        -H "Authorization: Bearer $TOKEN" -o "$out.part" "$url"; then
+      mv "$out.part" "$out"
+      return 0
+    fi
+    log "  retry $try failed for $(basename "$url")"
+    sleep $(( try * 5 ))
+  done
+  rm -f "$out.part"
+  return 1
+}
 
 # ------------------------------------------------------------- play order --
-ORDER=""
-for candidate in playlist.txt order.txt films.txt play-order.txt; do
-  if [ -s "$SRC/$candidate" ]; then ORDER="$SRC/$candidate"; break; fi
-done
-
+# The play order lives in the rig repo. Every line names a film; the URLs on
+# it are that film's parts, in play order. Every URL in the file, read top to
+# bottom, is the whole library in order.
 parts_file="$DEST/parts.txt"
-if [ -n "$ORDER" ]; then
-  log "play order from $(basename "$ORDER")"
+ORDER="${PLAY_ORDER:-}"
+if [ -z "$ORDER" ] && [ -n "$SRC_OVERRIDE" ]; then
+  for c in play-order.txt playlist.txt order.txt films.txt; do
+    if [ -s "$SRC_OVERRIDE/$c" ]; then ORDER="$SRC_OVERRIDE/$c"; break; fi
+  done
+fi
+if [ -z "$ORDER" ]; then
+  ORDER="$DEST/play-order.txt"
+  log "fetching the play order from $RIG_REPO@$PLAY_ORDER_REF"
+  curl -fsSL --retry 3 --connect-timeout 20 \
+    "https://raw.githubusercontent.com/$RIG_REPO/$PLAY_ORDER_REF/play-order.txt" -o "$ORDER" \
+    || { log "ABORT: could not fetch play-order.txt from $RIG_REPO@$PLAY_ORDER_REF"; exit 1; }
+fi
+
+grep -oE 'https?://[^[:space:]]+' "$ORDER" > "$parts_file" || true
+if [ ! -s "$parts_file" ]; then
+  # A plain list of paths, for a local library
   grep -vE '^[[:space:]]*(#|$)' "$ORDER" | sed 's/\r$//' > "$parts_file"
-  # Resolve relative to the repo root; keep the given order exactly.
-  while IFS= read -r p; do
-    [ -f "$SRC/$p" ] || { log "listed but missing: $p"; exit 1; }
-  done < "$parts_file"
-else
-  log "no order file, using every video sorted by path and part number"
-  ( cd "$SRC" && find . -type f \( -iname '*.mp4' -o -iname '*.mov' -o -iname '*.mkv' -o -iname '*.webm' -o -iname '*.m4v' \) -printf '%P\n' ) \
-    | sort -V > "$parts_file"
 fi
 total_parts=$(wc -l < "$parts_file")
-[ "$total_parts" -gt 0 ] || { log "no video files found in $SRC"; exit 1; }
-log "$total_parts part(s) to prepare (expected $EXPECTED_PARTS; a missing or unreadable part aborts the build)"
+films=$(grep -cE '^[0-9]+\.' "$ORDER" || true)
+[ "$total_parts" -gt 0 ] || { log "ABORT: the play order lists no parts ($ORDER)"; exit 1; }
+log "play order: $films film(s), $total_parts part(s) (expected $EXPECTED_PARTS)"
 if [ "$EXPECTED_PARTS" != "0" ] && [ "$total_parts" != "$EXPECTED_PARTS" ]; then
-  log "ABORT: found $total_parts part(s) but the library should have $EXPECTED_PARTS."
-  log "Something is missing from the clone or the play order. The loop would be"
-  log "shorter than twelve hours, so nothing is built. Fix the source, or set"
-  log "EXPECTED_PARTS=$total_parts deliberately if the library really changed."
+  log "ABORT: the play order lists $total_parts part(s) but the library should have $EXPECTED_PARTS."
+  log "The loop would be shorter than twelve hours, so nothing is built. Fix the play"
+  log "order, or set EXPECTED_PARTS=$total_parts deliberately if the library really changed."
   exit 1
 fi
 
+# A part that will be downloaded lands at $SRC/NNNNN.mp4 in play order.
+part_path() { printf '%s/%05d.mp4' "$SRC" "$1"; }
+
+# ---------------------------------------------------------------- plan mode --
+if [ "$PLAN_ONLY" = "1" ]; then
+  sample=(1 $(( total_parts / 2 )) "$total_parts")
+  log "plan: sampling 3 part(s) to check the profile (the full classification happens in the build)"
+  for n in "${sample[@]}"; do
+    url="$(sed -n "${n}p" "$parts_file")"
+    out="$DEST/sample-$n.mp4"
+    if [[ "$url" == http* ]]; then
+      download "$url" "$out" || { log "ABORT: sample part $n would not download: $url"; exit 1; }
+    else
+      out="$SRC/$url"; [ -s "$out" ] || out="$url"
+    fi
+    vp="$(vprof "$out" || true)"; ap="$(aprof "$out" || true)"
+    if [ "$vp" = "h264,$W,$H,yuv420p,$FPS/1" ] && [ "$ap" = "aac,44100,2" ]; then
+      log "  part $n: $vp | $ap -> copies straight through"
+    elif [ "$vp" = "h264,$W,$H,yuv420p,$FPS/1" ] && [ -n "$ap" ]; then
+      log "  part $n: $vp | $ap -> audio re-encoded only"
+    else
+      log "  part $n: ${vp:-unreadable} | ${ap:-no audio} -> full encode"
+    fi
+    rm -f "$out"
+  done
+  log "plan: $films film(s), $total_parts part(s), library ${LIBRARY_GB} GB, peak ${PEAK_GB} GB"
+  exit 0
+fi
+
 # ---------------------------------------------------------------- disk guard --
-src_gb=$(awk -v k="$(du -sk "$SRC" | cut -f1)" 'BEGIN{printf "%.2f", k/1024/1024}')
+src_gb="$LIBRARY_GB"
+have_gb=$(awk -v k="$(du -sk "$SRC" 2>/dev/null | cut -f1 || echo 0)" 'BEGIN{printf "%.2f", k/1024/1024}')
+log "already downloaded: ${have_gb} GB of ${src_gb} GB"
 free_gb=$(df -Pk "$DEST" | awk 'NR==2{printf "%.2f", $4/1024/1024}')
 # With pruning the source shrinks while the elementary streams grow, and the
 # streams shrink while the finished loop grows: peak is the library plus the
@@ -114,9 +159,6 @@ fi
 # The streams are fed to the muxer through pipes and deleted as they are read,
 # so the box never holds the source, the elementary streams and the finished
 # loop at the same time.
-vprof() { ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,pix_fmt,r_frame_rate -of csv=p=0 "$1" 2>/dev/null; }
-aprof() { ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,sample_rate,channels -of csv=p=0 "$1" 2>/dev/null; }
-
 ES="$DEST/es"
 mkdir -p "$ES"
 
@@ -124,11 +166,25 @@ exact=0; audiofix=0; full=0; total_dur=0
 i=0
 while IFS= read -r rel; do
   i=$((i+1))
-  src="$SRC/$rel"
   stem=$(printf '%05d' "$i")
   vout="$ES/$stem.h264"
   aout="$ES/$stem.aac"
-
+  if [ -s "$vout" ] && [ -s "$aout" ]; then
+    # Already extracted in an earlier, interrupted run: do not download again.
+    d=$(ffprobe -v error -f h264 -show_entries format=duration -of csv=p=0 "$vout" 2>/dev/null || echo 0)
+    total_dur=$(awk -v a="$total_dur" -v b="$d" 'BEGIN{printf "%.3f", a+b}')
+    exact=$((exact+1))
+    continue
+  fi
+  if [[ "$rel" == http* ]]; then
+    src="$(part_path "$i")"
+    if [ ! -s "$src" ]; then
+      download "$rel" "$src" || { log "ABORT: part $i/$total_parts would not download: $rel"; exit 1; }
+    fi
+  else
+    src="$SRC/$rel"
+    [ -s "$src" ] || src="$rel"
+  fi
   # A part that is missing, empty or unreadable aborts the build by name. The
   # loop must not quietly get shorter: 12:01:31 clears the twelve-hour floor by
   # only 91 seconds, so one dropped part would put it back under.
@@ -145,15 +201,6 @@ while IFS= read -r rel; do
     tier=2; audiofix=$((audiofix+1))
   else
     full=$((full+1))
-  fi
-
-  if [ "$PLAN_ONLY" = "1" ]; then
-    printf '%s\t%s\t%s\t%s\n' "$tier" "$dur" "$vp" "$rel" >> "$DEST/plan.tsv"
-    continue
-  fi
-
-  if [ -s "$vout" ] && [ -s "$aout" ]; then
-    continue
   fi
 
   work="$src"

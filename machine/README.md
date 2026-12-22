@@ -7,9 +7,11 @@ per-run authentication.
 
 ## What it does
 
-1. `library.sh` clones the private films repo once with a token, extracts every
-   part to elementary streams (`-c copy`), concatenates all video and all audio,
-   and muxes one `loop.mp4`. No container joins, so no gaps at part boundaries.
+1. `library.sh` reads `play-order.txt` from the rig repo, downloads each part
+   from its release asset with the token in an HTTP header, extracts every part
+   to elementary streams (`-c copy`), concatenates all video and all audio, and
+   muxes one `loop.mp4`. No container joins, so no gaps at part boundaries.
+   Nothing is cloned: the private repo tree holds no media, only releases.
 2. `live-loop-stream.sh` pushes `loop.mp4` with `-re -stream_loop -1 -c copy`:
    real time, repeats forever, no transcoding, so the CPU sits near idle.
 3. systemd keeps it running: `Restart=always`, and the script reconnects with
@@ -28,7 +30,8 @@ per-run authentication.
   about 24.7 GB. The preflight states 27.65 GB (23.65 + 4 GB margin). Without
   pruning the source and the streams coexist and it would be two copies, which
   is why the build refuses without pruning.
-- Build time: the 23.65 GB clone dominates at 8-20 minutes. Extraction is one
+- Build time: the 23.65 GB download dominates. At 8.7 MB/s that is 46 minutes of
+  transfer, plus about 0.3-0.6 s per asset for 1168 assets, so 50-60 minutes. Extraction is one
   read plus one write of the library plus 2316 short ffmpeg runs, about 10-15
   minutes; the single mux is another read and write, 3-5 minutes. Expect 25-40
   minutes on a 2 vCPU box with NVMe.

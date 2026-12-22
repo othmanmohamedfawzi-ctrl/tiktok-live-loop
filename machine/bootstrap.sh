@@ -39,9 +39,12 @@ else
 fi
 
 say "user and directories"
-id -u liveloop >/dev/null 2>&1 || useradd --system --home /srv/films --shell /usr/sbin/nologin liveloop
+getent group liveloop >/dev/null || groupadd --system liveloop
+id -u liveloop >/dev/null 2>&1 || useradd --system --gid liveloop --home /srv/films --shell /usr/sbin/nologin liveloop
 install -d -o liveloop -g liveloop /srv/films
-install -d -m 0750 /etc/live-loop
+# The service user has to read its own token, so the directory is root:liveloop
+# 0750 and the token file is root:liveloop 0640. The env file stays root-only.
+install -d -m 0750 -o root -g liveloop /etc/live-loop
 
 say "scripts"
 for f in library.sh live-loop-stream.sh live-loop.service preflight.sh; do
@@ -65,7 +68,9 @@ RECYCLE_SEC=39600
 ENV
   chmod 0600 /etc/live-loop/env
 fi
-[ -s /etc/live-loop/films-token ] || { umask 077; : > /etc/live-loop/films-token; chmod 0600 /etc/live-loop/films-token; }
+[ -s /etc/live-loop/films-token ] || { install -m 0640 -o root -g liveloop /dev/null /etc/live-loop/films-token; }
+chown root:liveloop /etc/live-loop/films-token 2>/dev/null || true
+chmod 0640 /etc/live-loop/films-token 2>/dev/null || true
 
 systemctl daemon-reload
 systemctl enable live-loop.service >/dev/null
@@ -100,7 +105,7 @@ own. The stream begins only when someone runs "systemctl start live-loop".
 Next, three steps:
 
 1. films token (paste it, then press Enter twice):
-     sudo -s 'umask 077; cat > /etc/live-loop/films-token'
+     sudo -s 'cat > /etc/live-loop/films-token; chown root:liveloop /etc/live-loop/films-token; chmod 0640 /etc/live-loop/films-token'
 
 2. check the library plan - prints how many parts copy and how many encode,
    plus the total size, without changing anything:
