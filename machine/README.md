@@ -7,16 +7,64 @@ per-run authentication.
 
 ## What it does
 
-1. `library.sh` reads `play-order.txt` from the rig repo, downloads each part
-   from its release asset with the token in an HTTP header, extracts every part
-   to elementary streams (`-c copy`), concatenates all video and all audio, and
-   muxes one `loop.mp4`. No container joins, so no gaps at part boundaries.
-   Nothing is cloned: the private repo tree holds no media, only releases.
-2. `live-loop-stream.sh` pushes `loop.mp4` with `-re -stream_loop -1 -c copy`:
-   real time, repeats forever, no transcoding, so the CPU sits near idle.
+1. `films.sh` reads `play-order.txt` from the rig repo, downloads each part from
+   its release asset with the token in an HTTP header, and builds one MP4 per
+   film, ready to be played in any order. (`library.sh` is the older route: the
+   same download, but it assembles a single `loop.mp4` and the order is then
+   fixed.) Nothing is cloned: the private repo tree holds no media, only
+   releases.
+2. `live-loop-stream.sh` pushes the playlist (or `loop.mp4`) with
+   `-re -stream_loop -1 -c copy`: real time, repeats forever, no transcoding, so
+   the CPU sits near idle.
 3. systemd keeps it running: `Restart=always`, and the script reconnects with
    the same stream key after any drop and recycles the connection every
    eleven hours.
+
+## Per-film library and a shuffled play order
+
+A new order can only cost a text file if the media is already cut per film. The
+catch is that joining whole MP4s with the concat demuxer holds for about a tenth
+of a second at every film boundary: a film's container duration is its audio
+length, about 0.16 s longer than its video, and the demuxer offsets the next
+film by the container duration.
+
+Measured on this machine at 1080p30, two films built from the same parts:
+
+| build | max video frame interval at the boundary | audio |
+| --- | --- | --- |
+| plain film MP4s joined | 0.1264 s (inside a film: 0.0333 s, one frame) | 0.0232 s |
+| films with the audio trimmed to the video (`-shortest`) | 0.0333 s | 0.0257 s |
+| the same playlist through the concat demuxer to FLV, as the streamer does it | 0.0340 s | 0.0260 s |
+
+So `films.sh` muxes each film and then trims its audio to its video length, and
+a playlist of films is gapless. It writes:
+
+- `/srv/films/films/NNN-slug.mp4` - one per film
+- `/srv/films/films.tsv` - number, slug, video duration, container duration, bytes, parts
+- `/srv/films/playlist.txt` - the concat list the streamer reads, written only
+  once every film exists
+
+It refuses rather than shipping a short library: film count against
+`EXPECTED_FILMS` (77), part count against `EXPECTED_PARTS` (1168), every part
+resolved to an asset id before a byte is downloaded, each film against the
+length the play order declares, the first video frame of each film must be a
+keyframe (a shuffled order would otherwise start on a damaged frame), and the
+total against `LIBRARY_SEC` (43291).
+
+Shuffle (rewrites `playlist.txt` only, starts nothing):
+
+```bash
+sudo /usr/local/bin/live-loop-shuffle              # fresh random order
+sudo /usr/local/bin/live-loop-shuffle --seed 42    # the same order every time
+sudo systemctl restart live-loop                   # play it
+```
+
+Disk: the 77 films are 23.65 GB, about what `loop.mp4` was, so the steady state
+fits a 40 GB disk with roughly 11 GB free. The changeover does not: `loop.mp4`
+and the films cannot sit there together. `films.sh` therefore stops cleanly when
+free space runs low and picks up at the next unfinished film on the next run,
+which gives the two-phase changeover - build what fits while the stream runs,
+then stop, delete `loop.mp4`, and run it again.
 
 ## The library, measured
 

@@ -14,11 +14,16 @@ set -uo pipefail
 
 RTMP_URL="${RTMP_URL:?RTMP_URL is required}"
 STREAM_KEY="${STREAM_KEY:?STREAM_KEY is required}"
-INPUT="${INPUT:-/srv/films/loop.mp4}"
+DEST="${DEST:-/srv/films}"
+# A playlist of films wins when one exists: films.sh writes it only after
+# every film is built, so its presence means the per-film library is ready.
+if [ -z "${INPUT:-}" ]; then
+  if [ -s "$DEST/playlist.txt" ]; then INPUT="$DEST/playlist.txt"; else INPUT="$DEST/loop.mp4"; fi
+fi
 RECYCLE_SEC="${RECYCLE_SEC:-39600}"     # 11 hours
 BACKOFF="${BACKOFF:-10}"
 
-[ -s "$INPUT" ] || { echo "no loop file at $INPUT - run library.sh first" >&2; exit 1; }
+[ -s "$INPUT" ] || { echo "no media at $INPUT - run live-loop-films (or live-loop-library) first" >&2; exit 1; }
 if [ "${INPUT##*.}" = "txt" ]; then
   SRC_ARGS=(-f concat -safe 0 -i "$INPUT")
 else

@@ -47,14 +47,16 @@ install -d -o liveloop -g liveloop /srv/films
 install -d -m 0750 -o root -g liveloop /etc/live-loop
 
 say "scripts"
-for f in library.sh live-loop-stream.sh live-loop.service preflight.sh; do
+for f in library.sh live-loop-stream.sh live-loop.service preflight.sh films.sh shuffle.sh; do
   curl -fsSL "$RAW/$f" -o "/tmp/$f"
 done
 install -m 0755 /tmp/library.sh /usr/local/bin/live-loop-library
 install -m 0755 /tmp/live-loop-stream.sh /usr/local/bin/live-loop-stream
 install -m 0644 /tmp/live-loop.service /etc/systemd/system/live-loop.service
 install -m 0755 /tmp/preflight.sh /usr/local/bin/live-loop-preflight
-rm -f /tmp/library.sh /tmp/live-loop-stream.sh /tmp/live-loop.service /tmp/preflight.sh
+install -m 0755 /tmp/films.sh /usr/local/bin/live-loop-films
+install -m 0755 /tmp/shuffle.sh /usr/local/bin/live-loop-shuffle
+rm -f /tmp/library.sh /tmp/live-loop-stream.sh /tmp/live-loop.service /tmp/preflight.sh /tmp/films.sh /tmp/shuffle.sh
 
 say "configuration"
 if [ ! -s /etc/live-loop/env ]; then
@@ -115,6 +117,13 @@ Next, three steps:
 3. build it for real (this is the download and any encoding):
      sudo -u liveloop env FILMS_TOKEN_FILE=/etc/live-loop/films-token \
        PRUNE_CONVERTED=1 /usr/local/bin/live-loop-library
+
+Per-film route (one MP4 per film, so the order can be shuffled): build the
+films instead of one loop.mp4, then shuffle and start:
+     sudo -u liveloop env FILMS_TOKEN_FILE=/etc/live-loop/films-token \
+       /usr/local/bin/live-loop-films
+     sudo /usr/local/bin/live-loop-shuffle          # new random order
+     sudo systemctl start live-loop
 
 Then put the stream key in /etc/live-loop/env and start:
      sudo systemctl start live-loop

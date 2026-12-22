@@ -11,6 +11,8 @@ install -d -m 0750 /etc/live-loop
 
 install -m 0755 "$(dirname "$0")/library.sh" /usr/local/bin/live-loop-library
 install -m 0755 "$(dirname "$0")/live-loop-stream.sh" /usr/local/bin/live-loop-stream
+install -m 0755 "$(dirname "$0")/films.sh" /usr/local/bin/live-loop-films
+install -m 0755 "$(dirname "$0")/shuffle.sh" /usr/local/bin/live-loop-shuffle
 install -m 0644 "$(dirname "$0")/live-loop.service" /etc/systemd/system/live-loop.service
 
 if [ ! -s /etc/live-loop/env ]; then
@@ -31,6 +33,7 @@ systemctl daemon-reload
 systemctl enable live-loop.service >/dev/null
 echo "installed. next:"
 echo "  1. put the films token in /etc/live-loop/films-token"
-echo "  2. sudo -u liveloop FILMS_TOKEN_FILE=/etc/live-loop/films-token /usr/local/bin/live-loop-library"
+echo "  2. sudo -u liveloop FILMS_TOKEN_FILE=/etc/live-loop/films-token /usr/local/bin/live-loop-films"
+echo "     (or live-loop-library for the single loop.mp4 route)"
 echo "  3. fill RTMP_URL and STREAM_KEY in /etc/live-loop/env"
 echo "  4. systemctl start live-loop"
