@@ -123,3 +123,30 @@ videos.txt                        one video URL per line
   بنفس المفتاح.
 - **جيت هاب مش بيفتح لايف جديد.** لما اللايف يقف خالص: تفتح لايف جديد من تيك توك، تاخد الرابط
   والمفتاح الجديد، تحدّثهم في الإعدادات، وتدوس Run workflow.
+
+## Films from a private repo (optional)
+
+If the films live in a private GitHub repo instead of public URLs, the rig can
+read them straight from there. Set:
+
+| Kind | Name | Example |
+| --- | --- | --- |
+| Variable | `FILMS_REPO` | `othmanmohamedfawzi-ctrl/films` |
+| Secret | `FILMS_TOKEN` | a fine-grained token with **Contents: read** on that repo |
+| Variable | `FILMS_PLAYLIST` | `playlist.txt` (the default) |
+| Variable | `FILMS_REF` | `main` (the default) |
+
+`playlist.txt` inside that repo is the play order: one file path per line,
+blank lines and `#` comments ignored. The order of the lines is the order the
+clips play, and the loop restarts at the top. Changing a line, or reordering
+them, rebuilds the loop on the next run; nothing else needs touching.
+
+The token is sent in an `Authorization` header, never in a URL, and it is
+masked in the logs. With `FILMS_REPO` set, `videos.txt` is ignored.
+
+## The schedule was removed on purpose
+
+`live-loop.yml` used to fire every six hours. It is now manual only, so a
+stream can never begin without someone starting it. The `chain` input also
+defaults to `0`, so a run ends when its hours are up instead of queueing
+another.

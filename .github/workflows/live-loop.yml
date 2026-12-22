@@ -2,13 +2,10 @@ name: tiktok-live-loop
 
 # Runs a continuous loop of the clips in videos.txt into TikTok's RTMP ingest.
 #
-# Two ways a run starts:
-#   - the schedule below, as a safety net (every 6 hours)
-#   - the run before it queueing the next one ("chain"), so the stream stays
-#     up across the 6 hour job limit without waiting for the cron
+# Runs ONLY when a person starts one. The 6-hourly schedule was removed on
+# 22 Dec 2026 so nothing can ever begin streaming on its own; if a timer is
+# ever wanted again, add it back deliberately.
 on:
-  schedule:
-    - cron: '0 0,6,12,18 * * *'   # 00:00, 06:00, 12:00, 18:00 UTC
   workflow_dispatch:
     inputs:
       hours:
@@ -16,7 +13,7 @@ on:
         default: '5.5'
       chain:
         description: 'How many follow-on runs to queue when this one ends (0 = stop)'
-        default: '8'
+        default: '0'
 
 # One live stream at a time: a queued run waits instead of pushing a second
 # connection to the same stream key.
@@ -77,6 +74,13 @@ jobs:
         run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
 
       - name: Download and normalise the clips
+        env:
+          # Optional private films repo: set the FILMS_REPO variable to
+          # owner/repo and the FILMS_TOKEN secret to a read-only token.
+          FILMS_REPO: ${{ vars.FILMS_REPO }}
+          FILMS_TOKEN: ${{ secrets.FILMS_TOKEN }}
+          FILMS_PLAYLIST: ${{ vars.FILMS_PLAYLIST }}
+          FILMS_REF: ${{ vars.FILMS_REF }}
         run: bash scripts/prepare.sh
 
       - name: Push the loop to TikTok
@@ -123,5 +127,5 @@ jobs:
             echo "queueing attempt $try failed, retrying in 15s"
             sleep 15
           done
-          echo "::error::Could not queue the next run. The 6-hourly schedule will start one instead."
+          echo "::error::Could not queue the next run; the stream stops when this job ends."
           exit 1

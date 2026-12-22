@@ -65,6 +65,11 @@ jobs:
             -c:a aac -ac 2 -shortest work/src/000.mp4
 
       - name: Download and normalise the clips
+        env:
+          FILMS_REPO: ${{ vars.FILMS_REPO }}
+          FILMS_TOKEN: ${{ secrets.FILMS_TOKEN }}
+          FILMS_PLAYLIST: ${{ vars.FILMS_PLAYLIST }}
+          FILMS_REF: ${{ vars.FILMS_REF }}
         run: bash scripts/prepare.sh
 
       - name: Push the loop at the local receiver
