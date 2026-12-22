@@ -24,6 +24,20 @@ apt-get update -qq
 apt-get install -y -qq ffmpeg curl ca-certificates
 ffmpeg -version | head -1
 
+say "swap, if the box has none"
+if ! swapon --show 2>/dev/null | grep -q .; then
+  if [ ! -f /swapfile ]; then
+    fallocate -l 1G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none
+    chmod 600 /swapfile
+    mkswap /swapfile >/dev/null
+  fi
+  swapon /swapfile 2>/dev/null || true
+  grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  echo "swapfile added: $(swapon --show=size --noheadings | tr -d ' ')"
+else
+  echo "swap already present: $(swapon --show=size --noheadings | tr -d ' ')"
+fi
+
 say "user and directories"
 id -u liveloop >/dev/null 2>&1 || useradd --system --home /srv/films --shell /usr/sbin/nologin liveloop
 install -d -o liveloop -g liveloop /srv/films
@@ -55,6 +69,24 @@ fi
 
 systemctl daemon-reload
 systemctl enable live-loop.service >/dev/null
+
+say "self test: the exact assembly path, two seconds of video"
+tmp=$(mktemp -d)
+ffmpeg -nostdin -hide_banner -loglevel error -y \
+  -f lavfi -i "testsrc2=size=1920x1080:rate=30" -f lavfi -i "sine=frequency=440:sample_rate=44100" \
+  -t 2 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -ar 44100 -ac 2 "$tmp/t.mp4"
+ffmpeg -nostdin -hide_banner -loglevel error -y -i "$tmp/t.mp4" -map 0:v:0 -c copy -f h264 "$tmp/t.h264"
+ffmpeg -nostdin -hide_banner -loglevel error -y -i "$tmp/t.mp4" -map 0:a:0 -c copy -f adts "$tmp/t.aac"
+ffmpeg -nostdin -hide_banner -loglevel error -y -r 30 -f h264 -i "$tmp/t.h264" -f aac -i "$tmp/t.aac" \
+  -map 0:v:0 -map 1:a:0 -c copy -movflags +faststart "$tmp/out.mp4"
+got=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$tmp/out.mp4")
+res=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$tmp/out.mp4")
+rm -rf "$tmp"
+if ! awk -v g="$got" 'BEGIN{exit !(g+0 >= 1.6 && g+0 <= 2.4)}'; then
+  echo "SELF TEST FAILED: remuxed 2s came out as ${got}s"
+  exit 1
+fi
+echo "self test OK: ${res} ${got}s through the same extract/remux path the build uses"
 
 say "disk check"
 /usr/local/bin/live-loop-preflight || echo "NOTE: the disk check did not pass; do not run the build until it does."
