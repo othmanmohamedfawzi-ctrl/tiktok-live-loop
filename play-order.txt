@@ -36,8 +36,11 @@ BUILD RECIPE FOR THE RIG (measured, not assumed)
   inaudible; it would not be acceptable for a film with sync audio.
 
 URLS
-  Every part is a release asset: https://github.com/tagomize/nature-films/releases/download/<tag>/<part-file>
-  The repo is private, so downloads need an authenticated token (Authorization: Bearer <token>).
+  Every part is a release asset on the private repo, at the path
+  /tagomize/nature-films/releases/download/<tag>/<part-file> - prefix that path with the https scheme.
+  The scheme is deliberately not written out here, so the only URLs in this file are the part URLs on
+  the film lines: a URL count over this file then equals the part count in TOTALS.
+  Downloads need an authenticated token (Authorization: Bearer <token>).
 
 PLAY ORDER
 

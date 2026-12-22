@@ -86,13 +86,17 @@ if [ -z "$ORDER" ]; then
     || { log "ABORT: could not fetch play-order.txt from $RIG_REPO@$PLAY_ORDER_REF"; exit 1; }
 fi
 
-grep -oE 'https?://[^[:space:]]+' "$ORDER" > "$parts_file" || true
+# URLs are taken only from the numbered film lines. A URL mentioned anywhere
+# else - an example in the header, a comment - is not a part and must not count.
+films=$(grep -cE '^[0-9]+\.' "$ORDER" || true)
+if [ "$films" -gt 0 ]; then
+  grep -E '^[0-9]+\.' "$ORDER" | grep -oE 'https?://[^[:space:]]+' > "$parts_file" || true
+fi
 if [ ! -s "$parts_file" ]; then
-  # A plain list of paths, for a local library
+  # No numbered film lines with URLs: a plain list, one path or URL per line
   grep -vE '^[[:space:]]*(#|$)' "$ORDER" | sed 's/\r$//' > "$parts_file"
 fi
 total_parts=$(wc -l < "$parts_file")
-films=$(grep -cE '^[0-9]+\.' "$ORDER" || true)
 [ "$total_parts" -gt 0 ] || { log "ABORT: the play order lists no parts ($ORDER)"; exit 1; }
 log "play order: $films film(s), $total_parts part(s) (expected $EXPECTED_PARTS)"
 if [ "$EXPECTED_PARTS" != "0" ] && [ "$total_parts" != "$EXPECTED_PARTS" ]; then
@@ -100,6 +104,11 @@ if [ "$EXPECTED_PARTS" != "0" ] && [ "$total_parts" != "$EXPECTED_PARTS" ]; then
   log "The loop would be shorter than twelve hours, so nothing is built. Fix the play"
   log "order, or set EXPECTED_PARTS=$total_parts deliberately if the library really changed."
   exit 1
+fi
+
+if [ "${PARSE_ONLY:-0}" = "1" ]; then
+  log "parse ok: $films film(s), $total_parts part(s), first $(head -1 "$parts_file" | sed 's|.*/download/||')"
+  exit 0
 fi
 
 # A part that will be downloaded lands at $SRC/NNNNN.mp4 in play order.
