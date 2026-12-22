@@ -80,10 +80,13 @@ log "$total_parts part(s) to prepare"
 # ---------------------------------------------------------------- disk guard --
 src_gb=$(awk -v k="$(du -sk "$SRC" | cut -f1)" 'BEGIN{printf "%.2f", k/1024/1024}')
 free_gb=$(df -Pk "$DEST" | awk 'NR==2{printf "%.2f", $4/1024/1024}')
+# With pruning the source shrinks while the elementary streams grow, and the
+# streams shrink while the finished loop grows: peak is the library plus the
+# part in flight, never two full copies. Without pruning it is two copies.
 if [ "$PRUNE_CONVERTED" = "1" ]; then
-  need_gb=$(awk -v s="$src_gb" 'BEGIN{printf "%.2f", s+1}')   # source + one part in flight
+  need_gb=$(awk -v s="$src_gb" 'BEGIN{printf "%.2f", s+1}')
 else
-  need_gb=$(awk -v s="$src_gb" 'BEGIN{printf "%.2f", 2*s+1}') # source + a full prepared copy
+  need_gb=$(awk -v s="$src_gb" 'BEGIN{printf "%.2f", 2*s+1}')
 fi
 log "disk: ${free_gb} GB free, ${src_gb} GB library, ${need_gb} GB needed (prune=$PRUNE_CONVERTED)"
 if ! awk -v f="$free_gb" -v n="$need_gb" 'BEGIN{exit !(f+0 >= n+0)}'; then
@@ -92,23 +95,28 @@ if ! awk -v f="$free_gb" -v n="$need_gb" 'BEGIN{exit !(f+0 >= n+0)}'; then
 fi
 
 # -------------------------------------------------------------- normalise --
-# Every part gets one of three treatments, cheapest first:
-#   1. it already matches the target profile exactly -> hardlink, no work
-#   2. the video matches, the audio does not          -> copy video, encode audio
-#   3. anything else                                  -> full re-encode
-# A library that came out of one pipeline stays at its original size, and a
-# multi-hour encode becomes a few minutes of copying.
+# The loop is assembled as elementary streams, which is the only -c copy
+# method that leaves zero gaps at part boundaries:
+#   part.mp4 -> v.h264 + a.aac   (both -c copy, no re-encode)
+#   all the .h264 files concatenated, all the .aac files concatenated
+#   one mux back into loop.mp4
+# The streams are fed to the muxer through pipes and deleted as they are read,
+# so the box never holds the source, the elementary streams and the finished
+# loop at the same time.
 vprof() { ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,pix_fmt,r_frame_rate -of csv=p=0 "$1" 2>/dev/null; }
 aprof() { ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,sample_rate,channels -of csv=p=0 "$1" 2>/dev/null; }
 
+ES="$DEST/es"
+mkdir -p "$ES"
+
 exact=0; audiofix=0; full=0; total_dur=0
-: > "$DEST/concat.txt"
 i=0
 while IFS= read -r rel; do
   i=$((i+1))
   src="$SRC/$rel"
   stem=$(printf '%05d' "$i")
-  out="$NORM/$stem.mp4"
+  vout="$ES/$stem.h264"
+  aout="$ES/$stem.aac"
 
   vp="$(vprof "$src")"; ap="$(aprof "$src")"
   dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$src" 2>/dev/null || echo 0)
@@ -128,57 +136,68 @@ while IFS= read -r rel; do
     continue
   fi
 
-  if [ -s "$out" ] && [ "$out" -nt "$src" ]; then
-    printf "file '%s'\n" "$out" >> "$DEST/concat.txt"
+  if [ -s "$vout" ] && [ -s "$aout" ]; then
     continue
   fi
-  rm -f "$out"
 
-  case "$tier" in
-    1)
-      if [ "$COPY_IF_UNIFORM" = "1" ]; then
-        ln "$src" "$out" 2>/dev/null || cp "$src" "$out"
-      else
-        cp "$src" "$out"
-      fi
-      ;;
-    2)
-      ffmpeg -nostdin -hide_banner -loglevel error -y -i "$src" -map 0:v:0 -map 0:a:0 \
-        -c:v copy -c:a aac -b:a 128k -ar 44100 -ac 2 -movflags +faststart "$out"
-      ;;
-    *)
-      vf="scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=$FPS,format=yuv420p"
-      venc=(-c:v libx264 -preset veryfast -profile:v high -level 4.1
-            -b:v "$VB" -maxrate "$VB" -bufsize 5000k
-            -g $((FPS*2)) -keyint_min $((FPS*2)) -sc_threshold 0 -pix_fmt yuv420p)
-      if [ -n "$ap" ]; then
-        ffmpeg -nostdin -hide_banner -loglevel error -y -i "$src" -vf "$vf" "${venc[@]}" \
-          -c:a aac -b:a 128k -ar 44100 -ac 2 -movflags +faststart "$out"
-      else
-        ffmpeg -nostdin -hide_banner -loglevel error -y -i "$src" \
-          -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 \
-          -map 0:v:0 -map 1:a:0 -shortest -vf "$vf" "${venc[@]}" \
-          -c:a aac -b:a 128k -ar 44100 -ac 2 -movflags +faststart "$out"
-      fi
-      ;;
-  esac
+  work="$src"
+  tmpmp4=""
+  if [ "$tier" = "3" ]; then
+    tmpmp4="$ES/$stem.tmp.mp4"
+    vf="scale=$W:$H:force_original_aspect_ratio=decrease,pad=$W:$H:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=$FPS,format=yuv420p"
+    venc=(-c:v libx264 -preset veryfast -profile:v high -level 4.1
+          -b:v "$VB" -maxrate "$VB" -bufsize 5000k
+          -g $((FPS*2)) -keyint_min $((FPS*2)) -sc_threshold 0 -pix_fmt yuv420p)
+    if [ -n "$ap" ]; then
+      ffmpeg -nostdin -hide_banner -loglevel error -y -i "$src" -vf "$vf" "${venc[@]}" \
+        -c:a aac -b:a 128k -ar 44100 -ac 2 "$tmpmp4"
+    else
+      ffmpeg -nostdin -hide_banner -loglevel error -y -i "$src" \
+        -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 \
+        -map 0:v:0 -map 1:a:0 -shortest -vf "$vf" "${venc[@]}" \
+        -c:a aac -b:a 128k -ar 44100 -ac 2 "$tmpmp4"
+    fi
+    work="$tmpmp4"
+  fi
 
-  printf "file '%s'\n" "$out" >> "$DEST/concat.txt"
-  [ $((i % 25)) -eq 0 ] && log "prepared $i/$total_parts"
+  ffmpeg -nostdin -hide_banner -loglevel error -y -i "$work" -map 0:v:0 -c copy -f h264 "$vout"
+  if [ -n "$ap" ] && [ "$ap" = "aac,44100,2" ]; then
+    ffmpeg -nostdin -hide_banner -loglevel error -y -i "$work" -map 0:a:0 -c copy -f adts "$aout"
+  elif [ -n "$ap" ]; then
+    ffmpeg -nostdin -hide_banner -loglevel error -y -i "$work" -map 0:a:0 \
+      -c:a aac -b:a 128k -ar 44100 -ac 2 -f adts "$aout"
+  else
+    ffmpeg -nostdin -hide_banner -loglevel error -y -f lavfi \
+      -i "anullsrc=channel_layout=stereo:sample_rate=44100" -t "$dur" \
+      -c:a aac -b:a 128k -ar 44100 -ac 2 -f adts "$aout"
+  fi
+  [ -n "$tmpmp4" ] && rm -f "$tmpmp4"
 
-  if [ "$PRUNE_CONVERTED" = "1" ] && [ "$tier" != "1" ] && [ -z "$SRC_OVERRIDE" ]; then
+  [ $((i % 25)) -eq 0 ] && log "extracted $i/$total_parts"
+
+  if [ "$PRUNE_CONVERTED" = "1" ] && [ -z "$SRC_OVERRIDE" ]; then
     case "$src" in "$SRC"/*) rm -f "$src" ;; esac
   fi
 done < "$parts_file"
 
 est_gb=$(awk -v d="$total_dur" 'BEGIN{printf "%.1f", d*(2500+128)/8/1024/1024}')
 if [ "$PLAN_ONLY" = "1" ]; then
-  log "plan: $exact part(s) already match, $audiofix need audio only, $full need a full encode"
+  log "plan: $exact part(s) copy straight through, $audiofix need audio only, $full need a full encode"
   log "plan: total ${total_dur}s (~$(awk -v d="$total_dur" 'BEGIN{printf "%.1f", d/3600}')h), about ${est_gb} GB at 2.5 Mbps + 128 kbps"
   exit 0
 fi
-log "assembly: $exact copied, $audiofix audio-only, $full re-encoded"
+log "extracted: $exact straight copy, $audiofix audio-only, $full re-encoded"
 
+# --------------------------------------------------------------------- mux --
+log "muxing $(ls "$ES"/*.h264 2>/dev/null | wc -l) video and $(ls "$ES"/*.aac 2>/dev/null | wc -l) audio streams"
+ffmpeg -nostdin -hide_banner -loglevel error -y \
+  -r "$FPS" -f h264 -i <(for f in "$ES"/*.h264; do cat "$f"; rm -f "$f"; done) \
+  -f aac -i <(for f in "$ES"/*.aac; do cat "$f"; rm -f "$f"; done) \
+  -map 0:v:0 -map 1:a:0 -c copy -movflags +faststart "$DEST/loop.mp4"
+
+rmdir "$ES" 2>/dev/null || true
+
+printf "file '%s'\n" "$DEST/loop.mp4" > "$DEST/concat.txt"
 cp "$DEST/concat.txt" "$LIST"
 
 # The clone is only needed to build norm/; dropping it halves the disk use.
@@ -186,6 +205,7 @@ if [ "${PRUNE_SOURCE:-0}" = "1" ] && [ -z "$SRC_OVERRIDE" ]; then
   log "removing the clone at $SRC (PRUNE_SOURCE=1)"
   rm -rf "$SRC"
 fi
-dur=$(for f in "$NORM"/*.mp4; do ffprobe -v error -show_entries format=duration -of csv=p=0 "$f"; done | awk '{s+=$1} END{printf "%.1f", s}')
-log "ready: $total_parts part(s), one pass lasts ${dur}s"
+dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$DEST/loop.mp4" 2>/dev/null || echo "?")
+frames=$(ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames -of csv=p=0 "$DEST/loop.mp4" 2>/dev/null || echo "?")
+log "ready: $total_parts part(s) in one file, ${dur}s, ${frames} frames"
 log "the streamer reads $LIST"

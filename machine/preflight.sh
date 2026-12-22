@@ -7,7 +7,7 @@ set -uo pipefail
 
 DEST="${DEST:-/srv/films}"
 LIBRARY_GB="${LIBRARY_GB:-23.45}"     # measured size of the films repo
-MARGIN_GB="${MARGIN_GB:-3}"           # room for one part in flight, logs, apt
+MARGIN_GB="${MARGIN_GB:-4}"           # one part in flight during extraction, logs, apt
 [ -d "$DEST" ] || DEST="$(dirname "$DEST")"
 
 free_gb=$(df -Pk "$DEST" | awk 'NR==2{printf "%.1f", $4/1024/1024}')

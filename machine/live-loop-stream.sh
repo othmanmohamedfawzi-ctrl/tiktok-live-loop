@@ -14,11 +14,16 @@ set -uo pipefail
 
 RTMP_URL="${RTMP_URL:?RTMP_URL is required}"
 STREAM_KEY="${STREAM_KEY:?STREAM_KEY is required}"
-LIST="${LIST:-/srv/films/loop.txt}"
+INPUT="${INPUT:-/srv/films/loop.mp4}"
 RECYCLE_SEC="${RECYCLE_SEC:-39600}"     # 11 hours
 BACKOFF="${BACKOFF:-10}"
 
-[ -s "$LIST" ] || { echo "no play list at $LIST - run library.sh first" >&2; exit 1; }
+[ -s "$INPUT" ] || { echo "no loop file at $INPUT - run library.sh first" >&2; exit 1; }
+if [ "${INPUT##*.}" = "txt" ]; then
+  SRC_ARGS=(-f concat -safe 0 -i "$INPUT")
+else
+  SRC_ARGS=(-i "$INPUT")
+fi
 
 BASE="${RTMP_URL%/}"
 KEY="${STREAM_KEY#/}"
@@ -29,7 +34,7 @@ log() { printf '[stream %s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 # Never let the key reach the log.
 mask() { sed -u -e "s|${KEY//|/\\|}|***|g"; }
 
-log "pushing $LIST to $BASE (key hidden), recycling every ${RECYCLE_SEC}s"
+log "pushing $INPUT to $BASE (key hidden), recycling every ${RECYCLE_SEC}s"
 attempt=0
 while :; do
   attempt=$((attempt+1))
@@ -37,7 +42,7 @@ while :; do
   log "attempt $attempt"
   timeout --signal=INT --kill-after=20 "$RECYCLE_SEC" \
     ffmpeg -nostdin -hide_banner -loglevel warning -re \
-      -stream_loop -1 -f concat -safe 0 -i "$LIST" \
+      -stream_loop -1 "${SRC_ARGS[@]}" \
       -c copy -flvflags no_duration_filesize -f flv "$DEST" 2>&1 | mask
   rc="${PIPESTATUS[0]}"
   lasted=$(( $(date +%s) - started ))
